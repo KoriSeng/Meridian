@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.16" />
+    <!-- Override vulnerable transitive Microsoft.Bcl.Cryptography 10.0.2 (NU1903). -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Meridian.Abstractions\Meridian.Abstractions.csproj" />
+  </ItemGroup>
+
+</Project>

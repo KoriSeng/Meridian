@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Meridian.Api\Meridian.Api.csproj" />
+    <ProjectReference Include="..\Meridian.Worker\Meridian.Worker.csproj" />
+    <ProjectReference Include="..\Meridian.Auth.DevStub\Meridian.Auth.DevStub.csproj" />
+  </ItemGroup>
+
+</Project>

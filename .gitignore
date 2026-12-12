@@ -1,0 +1,35 @@
+# Build output
+**/bin/
+**/obj/
+**/out/
+
+# IDE / editor
+.vs/
+**/.vs/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Node / designer package
+**/node_modules/
+**/dist/
+**/.next/
+**/coverage/
+
+# Local environment and secrets
+.env
+**/.env
+*.local
+
+# Test results
+**/TestResults/
+**/*.trx
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Local AI agent tooling & MCP configs
+.agents/

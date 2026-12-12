@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.16" />
+    <!-- Override vulnerable transitive packages (NU1902/NU1903). -->
+    <PackageReference Include="Microsoft.OpenApi" Version="2.13.1" />
+    <PackageReference Include="OpenTelemetry.Api" Version="1.21.0" />
+    <PackageReference Include="OpenTelemetry.Extensions.Hosting" Version="1.11.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Meridian.Abstractions\Meridian.Abstractions.csproj" />
+    <ProjectReference Include="..\Meridian.Engine\Meridian.Engine.csproj" />
+    <ProjectReference Include="..\Meridian.Forms\Meridian.Forms.csproj" />
+    <ProjectReference Include="..\Meridian.Auth.Oidc\Meridian.Auth.Oidc.csproj" />
+    <ProjectReference Include="..\Meridian.Persistence.Postgres\Meridian.Persistence.Postgres.csproj" />
+  </ItemGroup>
+
+</Project>

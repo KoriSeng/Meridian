@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\Meridian.Abstractions\Meridian.Abstractions.csproj" />
+    <PackageReference Include="Jint" Version="4.18.2" />
+  </ItemGroup>
+
+</Project>
