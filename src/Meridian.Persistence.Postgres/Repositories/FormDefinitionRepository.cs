@@ -58,6 +58,30 @@ public sealed class FormDefinitionRepository
         CancellationToken cancellationToken = default) =>
         UpsertAsync(session, formKey, version, jsonSchema, uiSchema, createdBy, cancellationToken);
 
+    public async Task<IReadOnlyList<FormDefinitionRecord>> ListAsync(
+        ITenantDbSession session,
+        CancellationToken cancellationToken = default)
+    {
+        var sql = $"""
+            SELECT {Columns}
+            FROM form_definitions
+            WHERE tenant_id = @tenantId
+            ORDER BY form_key, version;
+            """;
+
+        await using var command = PostgresPersistenceHelpers.CreateCommand(session, sql);
+        command.Parameters.Add(PostgresPersistenceHelpers.Uuid("tenantId", session.TenantId));
+
+        var results = new List<FormDefinitionRecord>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            results.Add(reader.MapFormDefinition());
+        }
+
+        return results;
+    }
+
     public async Task<FormDefinitionRecord?> GetByKeyAndVersionAsync(
         ITenantDbSession session,
         string formKey,

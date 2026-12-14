@@ -236,23 +236,24 @@ Owned by `meridian_admin`, `EXECUTE` granted to `meridian_app`, `SET search_path
 
 ### 5.2 `Meridian.Engine` (~1,500–2,000 LOC target)
 - Strict separation: `WorkflowDefinitionDocument` holds `DefinitionKey`, `Version`, `WorkflowExecutionGraph Execution`, and opaque `JsonElement Canvas`. Engine never inspects `Canvas`.
-- Node types: `"human.form"` (`formKey`, `formVersion`, `assigneeRoles`) and `"activity"` (`activityKey`, `inputMap`, `retry: { maxAttempts, backoffSeconds }`).
+- Node types: `"human.form"` (`formKey`, `formVersion`, `assigneeRoles`, optional `inputMap` for upstream field pre-fill), `"activity"` (`activityKey`, `inputMap`, `retry: { maxAttempts, backoffSeconds }`), and `"transform"` (`outputMap: Record<string, string>` for pure sandboxed Jint data shaping).
 - Edge model: `From`, `To`, optional `When` expression.
 - `WorkflowDagValidator`:
   - Non-empty `EntryNodeId` present in `Nodes`.
   - All edge `From`/`To` exist in `Nodes`.
   - Cycle detection via 3-color DFS (`White/Gray/Black`).
   - Reachability check from `EntryNodeId` (no orphan/unreachable nodes).
-  - Node-type field checks (`human.form` requires `formKey`/`formVersion`; `activity` requires `activityKey`).
+  - Node-type field checks (`human.form` requires `formKey`/`formVersion` and valid `inputMap` entries if provided; `activity` requires `activityKey`; `transform` requires non-empty `outputMap` with non-whitespace keys and expression values).
 - `SandboxedExpressionEvaluator` (`Jint`):
   - `Options`: `MaxStatements(500)`, `LimitMemory(4_000_000)`, `TimeoutInterval(TimeSpan.FromMilliseconds(50))`, `Strict()`, CLR interop disabled (`AllowClr(false)` / default disabled).
   - Context `{ input, steps, actor, tenant }` converted from JSON/DTOs into plain JS objects and recursively `Object.freeze`d so expressions cannot mutate engine state.
-  - Supports evaluating boolean `when` conditions and `inputMap` property expressions (each key in `inputMap` evaluated to build the activity's `JsonElement` input).
+  - Supports evaluating boolean `when` conditions, activity `inputMap` mappings, `human.form` pre-fill `inputMap` mappings, and pure `transform` `outputMap` expressions.
 - `WorkflowExecutionEngine`:
   - Version-pinned runs: snapshots `(DefinitionKey, Version)` on `WorkflowRun`.
   - Run statuses: `Pending`, `Running`, `Suspended`, `Completed`, `Failed`.
   - Step statuses: `Pending`, `Running`, `Suspended`, `Succeeded`, `Failed`, `Retrying`.
-  - `human.form`: creates/updates suspended step with `assigned_roles` and sets run status `Suspended`; on resume, validates actor has at least one `assigneeRoles` (unless `assigneeRoles` is empty), records form output into `steps.<nodeId>.output`, and advances along matching outgoing edges.
+  - `human.form`: evaluates optional `inputMap` via `SandboxedExpressionEvaluator` into immutable `workflow_steps.input_json` (`step.Input`, emitting `ExpressionEvaluated` with `kind: "prefillInputMap"`) before suspending with `assigned_roles` and status `Suspended`; on resume, validates actor has at least one `assigneeRoles` (unless `assigneeRoles` is empty), records the authoritative human submission into `steps.<nodeId>.output`, and advances along matching outgoing edges.
+  - `transform`: evaluates `outputMap` via `SandboxedExpressionEvaluator` into a new immutable `steps.<nodeId>.output` (never mutating prior steps, preserving regulatory audit trails), emits `ExpressionEvaluated` (`kind: "transform"`) + `StepSucceeded`, and advances outgoing edges.
   - `activity`: resolves `inputMap` via `SandboxedExpressionEvaluator`, invokes `IActivityRegistry` activity with deterministic `StepIdempotencyKey = $"{runId}:{nodeId}:{attempt}"`, handles `Succeeded`, `Suspend`, `RetryAfter` (honoring `TimeProvider` and `retry.maxAttempts` / `backoffSeconds`), and `Fail`.
   - Emits structured audit events for run creation, state transitions, `Jint` evaluations, form submissions, and activity outcomes.
 
@@ -306,7 +307,7 @@ Owned by `meridian_admin`, `EXECUTE` granted to `meridian_app`, `SET search_path
   - `GET /health`
   - `GET /api/v1/activities`
   - `POST /api/v1/workflows`, `POST /api/v1/workflows/{key}/versions/{version}/publish`, `GET /api/v1/workflows/{key}/versions/{version}`
-  - `POST /api/v1/forms`, `GET /api/v1/forms/{key}/versions/{version}`
+  - `POST /api/v1/forms`, `GET /api/v1/forms`, `GET /api/v1/forms/{key}/versions/{version}`
   - `POST /api/v1/runs`, `GET /api/v1/runs/{runId}`, `GET /api/v1/runs/{runId}/audit`
   - `POST /api/v1/runs/{runId}/tasks/{nodeId}/submit` (atomic transaction: sanitize -> validate -> persist `form_submissions` -> resume `human.form` -> enqueue `outbox_messages` -> record `audit_events`)
   - `GET /api/v1/submissions/{id}` (fetches submission under tenant RLS and applies `FormPayloadRedactor` for caller roles before serialization)

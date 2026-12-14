@@ -255,7 +255,7 @@ public sealed class WorkflowStepConsumerService
             }
             else
             {
-                string? firstActivity = null;
+                string? firstRunnable = null;
                 string? firstHuman = null;
 
                 foreach (var nextNodeId in pendingNodes)
@@ -268,9 +268,10 @@ public sealed class WorkflowStepConsumerService
                             $"Edge target '{nextNodeId}' is not a workflow node.");
                     }
 
-                    if (nextNode.Type == WorkflowNodeTypes.Activity)
+                    if (nextNode.Type == WorkflowNodeTypes.Activity ||
+                        nextNode.Type == WorkflowNodeTypes.Transform)
                     {
-                        firstActivity ??= nextNodeId;
+                        firstRunnable ??= nextNodeId;
                         await EnqueueStepAsync(
                             session,
                             message,
@@ -281,13 +282,18 @@ public sealed class WorkflowStepConsumerService
                     else if (nextNode.Type == WorkflowNodeTypes.HumanForm)
                     {
                         firstHuman ??= nextNodeId;
-                        SuspendNextHumanStep(
+                        var suspended = SuspendNextHumanStep(
                             buffer,
                             executed,
                             nextNodeId,
                             nextNode,
+                            _evaluator,
                             now,
                             traceParent);
+                        if (!suspended)
+                        {
+                            break;
+                        }
                     }
                     else
                     {
@@ -297,8 +303,17 @@ public sealed class WorkflowStepConsumerService
                     }
                 }
 
-                finalStatus = firstActivity is not null ? "Running" : "Suspended";
-                finalCurrentNodeId = firstActivity ?? firstHuman;
+                if (executed.Status == WorkflowRunStatus.Failed)
+                {
+                    finalStatus = "Failed";
+                    finalCurrentNodeId = executed.CurrentNodeId;
+                    completedAt = executed.CompletedAt ?? now;
+                }
+                else
+                {
+                    finalStatus = firstRunnable is not null ? "Running" : "Suspended";
+                    finalCurrentNodeId = firstRunnable ?? firstHuman;
+                }
             }
 
             foreach (var step in executed.Steps.Values)
@@ -399,11 +414,12 @@ public sealed class WorkflowStepConsumerService
             messageId).ConfigureAwait(false);
     }
 
-    private static void SuspendNextHumanStep(
+    private static bool SuspendNextHumanStep(
         InMemoryWorkflowRunStore buffer,
         WorkflowRunState run,
         string nodeId,
         WorkflowNode node,
+        SandboxedExpressionEvaluator evaluator,
         DateTimeOffset now,
         string? traceParent)
     {
@@ -444,6 +460,69 @@ public sealed class WorkflowStepConsumerService
             new { nodeId, nodeType = WorkflowNodeTypes.HumanForm, attempt = step.Attempt },
             now,
             traceParent);
+
+        if (node.InputMapOrEmpty.Count > 0)
+        {
+            try
+            {
+                var context =
+                    WorkflowExecutionEngine.BuildExpressionContext(run);
+                var prefill = evaluator.EvaluateInputMap(
+                    node.InputMapOrEmpty,
+                    context);
+                step.Input = prefill;
+                AppendAudit(
+                    buffer,
+                    run,
+                    WorkflowAuditEventTypes.ExpressionEvaluated,
+                    new
+                    {
+                        nodeId,
+                        kind = "prefillInputMap",
+                        expressions = node.InputMapOrEmpty,
+                        result = prefill
+                    },
+                    now,
+                    traceParent);
+            }
+            catch (Exception exception) when (
+                exception is not OperationCanceledException)
+            {
+                var message =
+                    $"inputMap evaluation failed for node '{nodeId}': " +
+                    exception.Message;
+                step.Status = WorkflowStepStatus.Failed;
+                step.ErrorMessage = message;
+                step.CompletedAt = now;
+                step.NextRetryAt = null;
+                run.Status = WorkflowRunStatus.Failed;
+                run.ErrorMessage = message;
+                run.CurrentNodeId = nodeId;
+                run.CompletedAt = now;
+                run.UpdatedAt = now;
+                AppendAudit(
+                    buffer,
+                    run,
+                    WorkflowAuditEventTypes.StepFailed,
+                    new { nodeId, attempt = step.Attempt, error = message },
+                    now,
+                    traceParent);
+                AppendAudit(
+                    buffer,
+                    run,
+                    WorkflowAuditEventTypes.RunFailed,
+                    new
+                    {
+                        run.DefinitionKey,
+                        run.DefinitionVersion,
+                        error = message
+                    },
+                    now,
+                    traceParent);
+                return false;
+            }
+        }
+
         AppendAudit(
             buffer,
             run,
@@ -457,6 +536,7 @@ public sealed class WorkflowStepConsumerService
             },
             now,
             traceParent);
+        return true;
     }
 
     private static void AppendAudit(

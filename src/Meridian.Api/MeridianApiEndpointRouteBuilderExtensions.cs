@@ -92,6 +92,14 @@ public static class MeridianApiEndpointRouteBuilderExtensions
                 body,
                 cancellationToken).ConfigureAwait(false));
 
+        api.MapGet("/forms", async (
+            [FromServices] ICurrentActorAccessor actorAccessor,
+            [FromServices] MeridianApiService service,
+            CancellationToken cancellationToken) =>
+            await service.ListFormsAsync(
+                actorAccessor.Current,
+                cancellationToken).ConfigureAwait(false));
+
         api.MapGet("/forms/{key}/versions/{version:int}", async (
             string key,
             int version,

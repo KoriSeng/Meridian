@@ -245,6 +245,22 @@ public sealed class MeridianApiService
             : Results.Json(FormPayload(record), ApiJson.Options);
     }
 
+    public async Task<IResult> ListFormsAsync(
+        TenantActorContext actor,
+        CancellationToken cancellationToken)
+    {
+        await using var session = await _sessions
+            .CreateAsync(actor.TenantId, cancellationToken)
+            .ConfigureAwait(false);
+
+        var records = await _formDefinitions
+            .ListAsync(session, cancellationToken)
+            .ConfigureAwait(false);
+        return Results.Json(
+            records.Select(FormPayload).ToArray(),
+            ApiJson.Options);
+    }
+
     public async Task<IResult> CreateRunAsync(
         TenantActorContext actor,
         JsonElement body,
@@ -339,6 +355,31 @@ public sealed class MeridianApiService
             entryNode.Type,
             WorkflowNodeTypes.HumanForm,
             StringComparison.Ordinal);
+        JsonElement? prefillInput = null;
+        if (isHumanEntry && entryNode.InputMapOrEmpty.Count > 0)
+        {
+            try
+            {
+                var context = new ExpressionContext(
+                    input,
+                    new Dictionary<string, JsonElement>(StringComparer.Ordinal),
+                    actor.Actor,
+                    actor.TenantId);
+                prefillInput = _evaluator.EvaluateInputMap(
+                    entryNode.InputMapOrEmpty,
+                    context);
+            }
+            catch (Exception exception) when (
+                exception is not OperationCanceledException)
+            {
+                return Results.Problem(
+                    title: "Form pre-fill evaluation failed",
+                    detail: exception.Message,
+                    statusCode: StatusCodes.Status422UnprocessableEntity,
+                    type: "https://meridian.dev/problems/prefill-evaluation-failed");
+            }
+        }
+
         var run = await _runs.CreateAsync(
             session,
             definition.DefinitionKey,
@@ -375,6 +416,7 @@ public sealed class MeridianApiService
                 "Suspended",
                 attempt: 1,
                 idempotencyKey: BuildIdempotencyKey(run.Id, entryNodeId, 1),
+                inputJson: prefillInput?.GetRawText(),
                 assignedRoles: entryNode.AssigneeRolesOrEmpty,
                 formKey: entryNode.FormKey,
                 formVersion: entryNode.FormVersion,
@@ -395,6 +437,24 @@ public sealed class MeridianApiService
                 },
                 traceParent,
                 cancellationToken).ConfigureAwait(false);
+            if (prefillInput is { } evaluatedPrefill)
+            {
+                await AppendAuditAsync(
+                    session,
+                    run.Id,
+                    WorkflowAuditEventTypes.ExpressionEvaluated,
+                    actor,
+                    new
+                    {
+                        nodeId = entryNodeId,
+                        kind = "prefillInputMap",
+                        expressions = entryNode.InputMapOrEmpty,
+                        result = evaluatedPrefill
+                    },
+                    traceParent,
+                    cancellationToken).ConfigureAwait(false);
+            }
+
             await AppendAuditAsync(
                 session,
                 run.Id,
@@ -805,7 +865,7 @@ public sealed class MeridianApiService
         }
         else
         {
-            string? firstActivity = null;
+            string? firstRunnable = null;
             string? firstHuman = null;
 
             foreach (var nextNodeId in matchedNodes.Distinct(StringComparer.Ordinal))
@@ -818,9 +878,10 @@ public sealed class MeridianApiService
                         $"Edge target '{nextNodeId}' is not a workflow node.");
                 }
 
-                if (nextNode.Type == WorkflowNodeTypes.Activity)
+                if (nextNode.Type == WorkflowNodeTypes.Activity ||
+                    nextNode.Type == WorkflowNodeTypes.Transform)
                 {
-                    firstActivity ??= nextNodeId;
+                    firstRunnable ??= nextNodeId;
                     await EnqueueStepAsync(
                         session,
                         runId,
@@ -833,15 +894,20 @@ public sealed class MeridianApiService
                 else if (nextNode.Type == WorkflowNodeTypes.HumanForm)
                 {
                     firstHuman ??= nextNodeId;
-                    await SuspendNextHumanStepAsync(
+                    var prefillProblem = await SuspendNextHumanStepAsync(
                         session,
                         runId,
                         nextNodeId,
                         nextNode,
                         actor,
+                        expressionContext,
                         traceParent,
                         now,
                         cancellationToken).ConfigureAwait(false);
+                    if (prefillProblem is not null)
+                    {
+                        return prefillProblem;
+                    }
                 }
                 else
                 {
@@ -850,8 +916,8 @@ public sealed class MeridianApiService
                 }
             }
 
-            finalStatus = firstActivity is not null ? "Running" : "Suspended";
-            finalCurrentNodeId = firstActivity ?? firstHuman;
+            finalStatus = firstRunnable is not null ? "Running" : "Suspended";
+            finalCurrentNodeId = firstRunnable ?? firstHuman;
             var updated = await _runs.UpdateStateAsync(
                 session,
                 runId,
@@ -935,16 +1001,37 @@ public sealed class MeridianApiService
             ApiJson.Options);
     }
 
-    private async Task SuspendNextHumanStepAsync(
+    private async Task<IResult?> SuspendNextHumanStepAsync(
         ITenantDbSession session,
         Guid runId,
         string nodeId,
         WorkflowNode node,
         TenantActorContext actor,
+        ExpressionContext expressionContext,
         string? traceParent,
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
+        JsonElement? prefill = null;
+        if (node.InputMapOrEmpty.Count > 0)
+        {
+            try
+            {
+                prefill = _evaluator.EvaluateInputMap(
+                    node.InputMapOrEmpty,
+                    expressionContext);
+            }
+            catch (Exception exception) when (
+                exception is not OperationCanceledException)
+            {
+                return Results.Problem(
+                    title: "Form pre-fill evaluation failed",
+                    detail: exception.Message,
+                    statusCode: StatusCodes.Status422UnprocessableEntity,
+                    type: "https://meridian.dev/problems/prefill-evaluation-failed");
+            }
+        }
+
         var stepState = new WorkflowStepState
         {
             NodeId = nodeId,
@@ -952,6 +1039,7 @@ public sealed class MeridianApiService
             Status = WorkflowStepStatus.Suspended,
             Attempt = 1,
             IdempotencyKey = BuildIdempotencyKey(runId, nodeId, 1),
+            Input = prefill,
             AssignedRoles = node.AssigneeRolesOrEmpty.ToArray(),
             FormKey = node.FormKey,
             FormVersion = node.FormVersion,
@@ -972,6 +1060,24 @@ public sealed class MeridianApiService
             new { nodeId, nodeType = WorkflowNodeTypes.HumanForm, attempt = 1 },
             traceParent,
             cancellationToken).ConfigureAwait(false);
+        if (prefill is { } evaluatedPrefill)
+        {
+            await AppendAuditAsync(
+                session,
+                runId,
+                WorkflowAuditEventTypes.ExpressionEvaluated,
+                actor,
+                new
+                {
+                    nodeId,
+                    kind = "prefillInputMap",
+                    expressions = node.InputMapOrEmpty,
+                    result = evaluatedPrefill
+                },
+                traceParent,
+                cancellationToken).ConfigureAwait(false);
+        }
+
         await AppendAuditAsync(
             session,
             runId,
@@ -986,6 +1092,7 @@ public sealed class MeridianApiService
             },
             traceParent,
             cancellationToken).ConfigureAwait(false);
+        return null;
     }
 
     private async Task EnqueueStepAsync(

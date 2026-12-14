@@ -427,7 +427,52 @@ public sealed class WorkflowExecutionEngine
 
         if (node.Type == WorkflowNodeTypes.HumanForm)
         {
+            if (node.InputMapOrEmpty.Count > 0)
+            {
+                if (!TryEvaluateMap(
+                        run,
+                        step,
+                        node.InputMapOrEmpty,
+                        "prefillInputMap",
+                        $"inputMap evaluation failed for node '{nodeId}'",
+                        out var prefill))
+                {
+                    return;
+                }
+
+                step.Input = prefill;
+            }
+
             SuspendForHumanForm(run, step, node);
+            return;
+        }
+
+        if (node.Type == WorkflowNodeTypes.Transform)
+        {
+            if (!TryEvaluateMap(
+                    run,
+                    step,
+                    node.OutputMapOrEmpty,
+                    "transform",
+                    $"outputMap evaluation failed for node '{nodeId}'",
+                    out var transformed))
+            {
+                return;
+            }
+
+            step.Input = run.Input;
+            step.Output = transformed;
+            step.Status = WorkflowStepStatus.Succeeded;
+            step.CompletedAt = _timeProvider.GetUtcNow();
+            step.ErrorMessage = null;
+            run.Status = WorkflowRunStatus.Running;
+            Touch(run);
+            AppendAudit(
+                run,
+                run.StartedBy,
+                WorkflowAuditEventTypes.StepSucceeded,
+                new { nodeId, attempt = step.Attempt, output = transformed });
+            AdvanceFromNode(run, node, nodeId, run.StartedBy);
             return;
         }
 
@@ -440,28 +485,14 @@ public sealed class WorkflowExecutionEngine
         var activityInput = run.Input;
         if (node.InputMapOrEmpty.Count > 0)
         {
-            try
-            {
-                var context = BuildExpressionContext(run);
-                activityInput = _evaluator.EvaluateInputMap(node.InputMapOrEmpty, context);
-                AppendAudit(
-                    run,
-                    run.StartedBy,
-                    WorkflowAuditEventTypes.ExpressionEvaluated,
-                    new
-                    {
-                        nodeId,
-                        kind = "inputMap",
-                        expressions = node.InputMapOrEmpty,
-                        result = activityInput
-                    });
-            }
-            catch (Exception exception) when (exception is not OperationCanceledException)
-            {
-                FailRun(
+            if (!TryEvaluateMap(
                     run,
                     step,
-                    $"inputMap evaluation failed for node '{nodeId}': {exception.Message}");
+                    node.InputMapOrEmpty,
+                    "inputMap",
+                    $"inputMap evaluation failed for node '{nodeId}'",
+                    out activityInput))
+            {
                 return;
             }
         }
@@ -603,6 +634,39 @@ public sealed class WorkflowExecutionEngine
         }
 
         Touch(run);
+    }
+
+    private bool TryEvaluateMap(
+        WorkflowRunState run,
+        WorkflowStepState step,
+        IReadOnlyDictionary<string, string> map,
+        string kind,
+        string failurePrefix,
+        out JsonElement evaluated)
+    {
+        try
+        {
+            var context = BuildExpressionContext(run);
+            evaluated = _evaluator.EvaluateInputMap(map, context);
+            AppendAudit(
+                run,
+                run.StartedBy,
+                WorkflowAuditEventTypes.ExpressionEvaluated,
+                new
+                {
+                    nodeId = step.NodeId,
+                    kind,
+                    expressions = map,
+                    result = evaluated
+                });
+            return true;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            evaluated = default;
+            FailRun(run, step, $"{failurePrefix}: {exception.Message}");
+            return false;
+        }
     }
 
     private void SuspendForHumanForm(

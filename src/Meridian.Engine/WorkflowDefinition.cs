@@ -7,6 +7,7 @@ public static class WorkflowNodeTypes
 {
     public const string HumanForm = "human.form";
     public const string Activity = "activity";
+    public const string Transform = "transform";
 }
 
 /// <summary>
@@ -30,8 +31,9 @@ public sealed record WorkflowExecutionGraph(
     IReadOnlyList<WorkflowEdge> Edges);
 
 /// <summary>
-/// A single execution node. <see cref="Type"/> is <c>human.form</c> or
-/// <c>activity</c>; fields not applicable to that type remain null.
+/// A single execution node. <see cref="Type"/> is <c>human.form</c>,
+/// <c>activity</c>, or <c>transform</c>; fields not applicable to that type
+/// remain null.
 /// </summary>
 public sealed record WorkflowNode
 {
@@ -42,7 +44,8 @@ public sealed record WorkflowNode
         IReadOnlyList<string>? AssigneeRoles = null,
         string? ActivityKey = null,
         IReadOnlyDictionary<string, string>? InputMap = null,
-        RetryPolicy? Retry = null)
+        RetryPolicy? Retry = null,
+        IReadOnlyDictionary<string, string>? OutputMap = null)
     {
         this.Type = Type;
         this.FormKey = FormKey;
@@ -51,6 +54,7 @@ public sealed record WorkflowNode
         this.ActivityKey = ActivityKey;
         this.InputMap = InputMap ?? new Dictionary<string, string>(StringComparer.Ordinal);
         this.Retry = Retry;
+        this.OutputMap = OutputMap ?? new Dictionary<string, string>(StringComparer.Ordinal);
     }
 
     public string Type { get; init; }
@@ -67,11 +71,16 @@ public sealed record WorkflowNode
 
     public RetryPolicy? Retry { get; init; }
 
+    public IReadOnlyDictionary<string, string> OutputMap { get; init; }
+
     [JsonIgnore]
     public IReadOnlyList<string> AssigneeRolesOrEmpty => AssigneeRoles;
 
     [JsonIgnore]
     public IReadOnlyDictionary<string, string> InputMapOrEmpty => InputMap;
+
+    [JsonIgnore]
+    public IReadOnlyDictionary<string, string> OutputMapOrEmpty => OutputMap;
 }
 
 public sealed record RetryPolicy(int MaxAttempts, int BackoffSeconds = 0);

@@ -189,6 +189,11 @@ public class WorkflowDagValidator
                             $"human.form node '{nodeId}' requires formVersion > 0.");
                     }
 
+                    ValidateMapEntries(
+                        node.InputMapOrEmpty,
+                        $"human.form node '{nodeId}' inputMap",
+                        errors);
+
                     break;
 
                 case WorkflowNodeTypes.Activity:
@@ -213,6 +218,25 @@ public class WorkflowDagValidator
                         }
                     }
 
+                    ValidateMapEntries(
+                        node.InputMapOrEmpty,
+                        $"activity node '{nodeId}' inputMap",
+                        errors);
+
+                    break;
+
+                case WorkflowNodeTypes.Transform:
+                    if (node.OutputMapOrEmpty.Count == 0)
+                    {
+                        errors.Add(
+                            $"transform node '{nodeId}' requires a non-empty outputMap.");
+                    }
+
+                    ValidateMapEntries(
+                        node.OutputMapOrEmpty,
+                        $"transform node '{nodeId}' outputMap",
+                        errors);
+
                     break;
 
                 default:
@@ -220,6 +244,21 @@ public class WorkflowDagValidator
                         $"Node '{nodeId}' has unknown type '{node.Type}'.");
                     break;
             }
+        }
+    }
+
+    private static void ValidateMapEntries(
+        IReadOnlyDictionary<string, string> map,
+        string mapDescription,
+        List<string> errors)
+    {
+        if (map.Count > 0 &&
+            map.Any(pair =>
+                string.IsNullOrWhiteSpace(pair.Key) ||
+                string.IsNullOrWhiteSpace(pair.Value)))
+        {
+            errors.Add(
+                $"{mapDescription} entries must have non-empty keys and expressions.");
         }
     }
 

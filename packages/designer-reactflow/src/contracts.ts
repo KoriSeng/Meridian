@@ -17,13 +17,14 @@ export interface WorkflowExecutionGraph {
 }
 
 export interface WorkflowNode {
-  type: "human.form" | "activity" | (string & {});
+  type: "human.form" | "activity" | "transform" | (string & {});
   formKey?: string;
   formVersion?: number;
   assigneeRoles?: string[];
   activityKey?: string;
   inputMap?: Record<string, string>;
   retry?: RetryPolicy;
+  outputMap?: Record<string, string>;
 }
 
 export interface RetryPolicy {
